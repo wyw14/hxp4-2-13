@@ -10,6 +10,40 @@ const LEVEL_CONFIGS: Record<number, { radius: number; nutrients: number; pollute
   5: { radius: 6, nutrients: 6, polluted: 20 },
 };
 
+const DAILY_CHALLENGE_LEVEL = 3;
+
+function getDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function createSeededRandom(seed: string): () => number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let s = h >>> 0;
+  return function() {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededShuffle<T>(arr: T[], random: () => number): T[] {
+  const result = [...arr];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
 function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
@@ -233,4 +267,80 @@ export function findAutoPath(
 ): HexCoord[] | null {
   const blockedTypes: HexType[] = [HexType.POLLUTED];
   return findPathAStar(from, to, game.cells, game.gridRadius, blockedTypes);
+}
+
+export interface DailyChallengeInfo {
+  date: string;
+  level: number;
+}
+
+export function getDailyChallengeInfo(): DailyChallengeInfo {
+  return {
+    date: getDateString(),
+    level: DAILY_CHALLENGE_LEVEL,
+  };
+}
+
+export function createDailyChallengeGame(): GameState {
+  const dateStr = getDateString();
+  const random = createSeededRandom(`daily_challenge_${dateStr}`);
+  const level = DAILY_CHALLENGE_LEVEL;
+  const config = LEVEL_CONFIGS[level];
+  const radius = config.radius;
+
+  const allCoords = generateHexGrid(radius);
+  const cells: Record<string, HexCell> = {};
+  for (const coord of allCoords) {
+    cells[coordKey(coord)] = { coord, type: HexType.EMPTY };
+  }
+
+  const startCoord: HexCoord = { q: 0, r: 0 };
+  cells[coordKey(startCoord)].type = HexType.START;
+
+  const availableForPlacement = seededShuffle(
+    allCoords.filter((c) => hexDistance(c, startCoord) >= 2),
+    random
+  );
+
+  const nutrients: string[] = [];
+  let nutrientIdx = 0;
+  for (const coord of availableForPlacement) {
+    if (nutrientIdx >= config.nutrients) break;
+    const key = coordKey(coord);
+    if (cells[key].type === HexType.EMPTY) {
+      cells[key].type = HexType.NUTRIENT;
+      cells[key].nutrientId = `nutrient_${nutrientIdx}`;
+      nutrients.push(cells[key].nutrientId!);
+      nutrientIdx++;
+    }
+  }
+
+  let pollutedCount = 0;
+  for (const coord of availableForPlacement) {
+    if (pollutedCount >= config.polluted) break;
+    const key = coordKey(coord);
+    if (cells[key].type === HexType.EMPTY) {
+      cells[key].type = HexType.POLLUTED;
+      pollutedCount++;
+    }
+  }
+
+  const myceliumCells: HexCoord[] = [startCoord];
+  const optimalSteps = calculateOptimalSteps(cells, startCoord, radius, nutrients);
+
+  return {
+    id: `daily_${dateStr}`,
+    level,
+    gridRadius: radius,
+    cells,
+    nutrients,
+    connectedNutrients: [],
+    startCoord,
+    myceliumCells,
+    steps: 0,
+    optimalSteps,
+    status: 'playing',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
 }

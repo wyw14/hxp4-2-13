@@ -8,6 +8,11 @@ const api = axios.create({
   timeout: 5000,
 });
 
+export interface DailyChallengeInfo {
+  date: string;
+  level: number;
+}
+
 export async function createGame(level: number = 1, gridRadius?: number): Promise<GameState> {
   const response = await api.post<ApiResponse<GameState>>('/games', { level, gridRadius });
   if (!response.data.success || !response.data.data) {
@@ -56,4 +61,20 @@ export async function findPath(id: string, from: HexCoord, to: HexCoord): Promis
   } catch {
     return null;
   }
+}
+
+export async function getDailyChallengeInfo(): Promise<DailyChallengeInfo> {
+  const response = await api.get<ApiResponse<DailyChallengeInfo>>('/daily-challenge/info');
+  if (!response.data.success || !response.data.data) {
+    throw new Error(response.data.error || '获取每日挑战信息失败');
+  }
+  return response.data.data;
+}
+
+export async function createDailyChallengeGame(): Promise<GameState> {
+  const response = await api.post<ApiResponse<GameState>>('/daily-challenge');
+  if (!response.data.success || !response.data.data) {
+    throw new Error(response.data.error || '创建每日挑战失败');
+  }
+  return response.data.data;
 }

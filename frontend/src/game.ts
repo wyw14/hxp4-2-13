@@ -1,7 +1,7 @@
 import './styles.css';
 import { GameState, HexCoord, HexType } from './types';
 import { HexGridRenderer } from './hexGrid';
-import { createGame, getGame, extendMycelium, undoMove, resetGame, findPath } from './api';
+import { createGame, getGame, extendMycelium, undoMove, resetGame, findPath, createDailyChallengeGame, getDailyChallengeInfo, DailyChallengeInfo } from './api';
 import { coordKey, findPathAStar, PixelCoord } from './hexUtils';
 
 type MessageType = 'info' | 'success' | 'error';
@@ -9,6 +9,44 @@ type MessageType = 'info' | 'success' | 'error';
 interface GameUI {
   hexContainer: HTMLElement;
   panelContainer: HTMLElement;
+}
+
+interface DailyBestRecord {
+  date: string;
+  bestSteps: number | null;
+}
+
+const DAILY_BEST_KEY = 'fungi_daily_best';
+
+function getTodayDate(): string {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function loadDailyBest(): DailyBestRecord {
+  try {
+    const raw = localStorage.getItem(DAILY_BEST_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DailyBestRecord;
+      if (parsed.date === getTodayDate()) {
+        return parsed;
+      }
+    }
+  } catch {
+  }
+  return { date: getTodayDate(), bestSteps: null };
+}
+
+function saveDailyBest(steps: number): void {
+  const record = loadDailyBest();
+  if (record.bestSteps === null || steps < record.bestSteps) {
+    record.bestSteps = steps;
+    record.date = getTodayDate();
+    localStorage.setItem(DAILY_BEST_KEY, JSON.stringify(record));
+  }
 }
 
 export class FungiGame {
@@ -21,6 +59,9 @@ export class FungiGame {
   private messageTimeout: any = null;
   private isProcessing = false;
   private previewPathCoord: HexCoord | null = null;
+  private isDailyChallenge = false;
+  private dailyChallengeInfo: DailyChallengeInfo | null = null;
+  private dailyBest: DailyBestRecord = loadDailyBest();
 
   constructor() {
     const hexContainer = document.getElementById('hex-container')!;
@@ -83,16 +124,35 @@ export class FungiGame {
 
   private createLevelSection(): HTMLElement {
     const section = document.createElement('div');
-    section.innerHTML = `<div class="section-title">选择关卡</div>`;
+    section.innerHTML = `<div class="section-title">游戏模式</div>`;
+
+    const dailyBtn = document.createElement('button');
+    dailyBtn.className = `btn ${this.isDailyChallenge ? 'btn-primary' : 'btn-secondary'}`;
+    dailyBtn.style.width = '100%';
+    dailyBtn.style.marginBottom = '12px';
+    const today = getTodayDate();
+    const bestDisplay = this.dailyBest.bestSteps !== null ? `最佳: ${this.dailyBest.bestSteps}步` : '尚未完成';
+    dailyBtn.innerHTML = `📅 每日挑战 (${today}) • ${bestDisplay}`;
+    dailyBtn.onclick = () => {
+      this.startDailyChallenge();
+    };
+    section.appendChild(dailyBtn);
+
+    const subTitle = document.createElement('div');
+    subTitle.className = 'section-title';
+    subTitle.style.marginTop = '16px';
+    subTitle.textContent = '选择关卡';
+    section.appendChild(subTitle);
 
     const levelSelector = document.createElement('div');
     levelSelector.className = 'level-selector';
 
     for (let i = 1; i <= 5; i++) {
       const btn = document.createElement('button');
-      btn.className = `level-btn${i === this.selectedLevel ? ' active' : ''}`;
+      btn.className = `level-btn${!this.isDailyChallenge && i === this.selectedLevel ? ' active' : ''}`;
       btn.textContent = String(i);
       btn.onclick = () => {
+        this.isDailyChallenge = false;
         this.selectedLevel = i;
         this.startNewGame(i);
       };
@@ -106,7 +166,11 @@ export class FungiGame {
   private createStatsSection(): HTMLElement {
     const section = document.createElement('div');
 
-    section.innerHTML = `<div class="section-title">游戏进度</div>`;
+    if (this.isDailyChallenge) {
+      section.innerHTML = `<div class="section-title">📅 每日挑战进度</div>`;
+    } else {
+      section.innerHTML = `<div class="section-title">游戏进度</div>`;
+    }
 
     const grid = document.createElement('div');
     grid.className = 'stats-grid';
@@ -121,6 +185,18 @@ export class FungiGame {
     else if (stepsRatio <= 1.5) stepsClass = 'warning';
     else stepsClass = 'danger';
 
+    const levelLabel = this.isDailyChallenge ? '每日挑战' : String(this.gameState!.level);
+
+    const dailyBestDisplay = this.isDailyChallenge && this.dailyBest.bestSteps !== null
+      ? `<div class="stat-card">
+           <div class="stat-label">今日最佳</div>
+           <div class="stat-value info">${this.dailyBest.bestSteps}</div>
+         </div>`
+      : `<div class="stat-card">
+           <div class="stat-label">关卡</div>
+           <div class="stat-value info">${levelLabel}</div>
+         </div>`;
+
     grid.innerHTML = `
       <div class="stat-card">
         <div class="stat-label">当前步数</div>
@@ -134,10 +210,7 @@ export class FungiGame {
         <div class="stat-label">营养源</div>
         <div class="stat-value">${this.gameState!.connectedNutrients.length}/${this.gameState!.nutrients.length}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">关卡</div>
-        <div class="stat-value info">${this.gameState!.level}</div>
-      </div>
+      ${dailyBestDisplay}
     `;
 
     section.appendChild(grid);
@@ -181,8 +254,13 @@ export class FungiGame {
 
     const newGameBtn = document.createElement('button');
     newGameBtn.className = 'btn btn-primary';
-    newGameBtn.innerHTML = '🎮 新游戏';
-    newGameBtn.onclick = () => this.startNewGame(this.selectedLevel);
+    if (this.isDailyChallenge) {
+      newGameBtn.innerHTML = '📅 重新挑战今日地图';
+      newGameBtn.onclick = () => this.startDailyChallenge();
+    } else {
+      newGameBtn.innerHTML = '🎮 新游戏';
+      newGameBtn.onclick = () => this.startNewGame(this.selectedLevel);
+    }
     controls.appendChild(newGameBtn);
 
     section.appendChild(controls);
@@ -242,10 +320,25 @@ export class FungiGame {
       starText = '⭐⭐☆';
     }
 
+    let extraMessage = '';
+    if (this.isDailyChallenge) {
+      const prevBest = this.dailyBest.bestSteps;
+      if (prevBest === null || steps < prevBest) {
+        saveDailyBest(steps);
+        this.dailyBest = loadDailyBest();
+        extraMessage = `<div style="color: #7ed957; font-size: 15px; margin-bottom: 12px; font-weight: 600;">🏆 新纪录！今日最佳: ${steps} 步</div>`;
+      } else {
+        extraMessage = `<div style="color: #8a8a9a; font-size: 13px; margin-bottom: 12px;">今日最佳: ${prevBest} 步</div>`;
+      }
+    }
+
+    const titleText = this.isDailyChallenge ? '🎉 每日挑战完成！' : '🎉 连接成功！';
+
     modal.innerHTML = `
       <div class="win-modal-content">
-        <div class="win-title">🎉 连接成功！</div>
+        <div class="win-title">${titleText}</div>
         <div style="margin: 16px 0;">${starText.split('').map((s, i) => `<span class="star ${s === '⭐' ? 'filled' : ''}" style="animation-delay: ${i * 0.15}s">${s}</span>`).join('')}</div>
+        ${extraMessage}
         <div class="win-stats">
           <div class="win-stat">
             <div class="win-stat-label">你的步数</div>
@@ -260,8 +353,10 @@ export class FungiGame {
           ${stars === 3 ? '完美！你找到了最优解！' : stars === 2 ? '表现不错，还能更优！' : '再接再厉，寻找更短的路径！'}
         </div>
         <div style="display: flex; gap: 10px; flex-direction: column;">
-          ${this.selectedLevel < 5 ? `<button class="btn btn-primary" id="next-level-btn">🚀 下一关</button>` : ''}
-          <button class="btn btn-secondary" id="replay-btn">🔄 再玩一次</button>
+          ${!this.isDailyChallenge && this.selectedLevel < 5 ? `<button class="btn btn-primary" id="next-level-btn">🚀 下一关</button>` : ''}
+          <button class="btn ${this.isDailyChallenge ? 'btn-primary' : 'btn-secondary'}" id="replay-btn">
+            ${this.isDailyChallenge ? '🔄 再次挑战今日地图' : '🔄 再玩一次'}
+          </button>
         </div>
       </div>
     `;
@@ -272,6 +367,7 @@ export class FungiGame {
     if (nextBtn) {
       nextBtn.addEventListener('click', () => {
       document.body.removeChild(modal);
+      this.isDailyChallenge = false;
       this.selectedLevel = Math.min(5, this.selectedLevel + 1);
       this.startNewGame(this.selectedLevel);
     });
@@ -280,12 +376,17 @@ export class FungiGame {
     const replayBtn = modal.querySelector('#replay-btn')!;
     replayBtn.addEventListener('click', () => {
       document.body.removeChild(modal);
-      this.startNewGame(this.selectedLevel);
+      if (this.isDailyChallenge) {
+        this.startDailyChallenge();
+      } else {
+        this.startNewGame(this.selectedLevel);
+      }
     });
   }
 
   private async startNewGame(level: number): Promise<void> {
     this.setProcessing(true);
+    this.isDailyChallenge = false;
     this.showMessage('正在生成新地图...', 'info');
 
     try {
@@ -295,6 +396,25 @@ export class FungiGame {
       this.renderPanel();
     } catch (e) {
       this.showMessage('创建游戏失败：' + (e instanceof Error ? e.message : '未知错误'), 'error');
+    } finally {
+      this.setProcessing(false);
+    }
+  }
+
+  private async startDailyChallenge(): Promise<void> {
+    this.setProcessing(true);
+    this.isDailyChallenge = true;
+    this.dailyBest = loadDailyBest();
+    this.showMessage('正在加载今日挑战地图...', 'info');
+
+    try {
+      this.dailyChallengeInfo = await getDailyChallengeInfo();
+      this.gameState = await createDailyChallengeGame();
+      this.hexGrid.setGameState(this.gameState);
+      this.showMessage(`📅 每日挑战 (${this.dailyChallengeInfo.date}) 开始！挑战今日最佳记录！`, 'success');
+      this.renderPanel();
+    } catch (e) {
+      this.showMessage('加载每日挑战失败：' + (e instanceof Error ? e.message : '未知错误'), 'error');
     } finally {
       this.setProcessing(false);
     }
@@ -408,7 +528,11 @@ export class FungiGame {
     this.showMessage('正在重置...', 'info');
 
     try {
-      this.gameState = await resetGame(this.gameState.id);
+      if (this.isDailyChallenge) {
+        this.gameState = await createDailyChallengeGame();
+      } else {
+        this.gameState = await resetGame(this.gameState.id);
+      }
       this.hexGrid.setGameState(this.gameState);
       this.hexGrid.showPathPreview(null);
       this.showMessage('🔄 关卡已重置', 'info');

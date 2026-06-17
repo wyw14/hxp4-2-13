@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { CreateGameRequest, ExtendMyceliumRequest, ApiResponse, HexCoord } from './types';
-import { createNewGame, extendMycelium, undoLastMove, findAutoPath } from './gameLogic';
+import { createNewGame, extendMycelium, undoLastMove, findAutoPath, createDailyChallengeGame, getDailyChallengeInfo } from './gameLogic';
 import { saveGame, loadGame, deleteGame, listGames } from './db';
 import { coordKey } from './hexUtils';
 
@@ -190,6 +190,42 @@ router.post('/games/:id/find-path', (req, res) => {
     const response: ApiResponse = {
       success: false,
       error: error instanceof Error ? error.message : '寻路失败',
+    };
+    res.status(500).json(response);
+  }
+});
+
+router.get('/daily-challenge/info', (req, res) => {
+  try {
+    const info = getDailyChallengeInfo();
+    const response: ApiResponse<typeof info> = {
+      success: true,
+      data: info,
+    };
+    res.json(response);
+  } catch (error) {
+    const response: ApiResponse = {
+      success: false,
+      error: error instanceof Error ? error.message : '获取每日挑战信息失败',
+    };
+    res.status(500).json(response);
+  }
+});
+
+router.post('/daily-challenge', (req, res) => {
+  try {
+    const game = createDailyChallengeGame();
+    saveGame(game);
+
+    const response: ApiResponse<typeof game> = {
+      success: true,
+      data: game,
+    };
+    res.json(response);
+  } catch (error) {
+    const response: ApiResponse = {
+      success: false,
+      error: error instanceof Error ? error.message : '创建每日挑战失败',
     };
     res.status(500).json(response);
   }
